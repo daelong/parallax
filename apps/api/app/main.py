@@ -5,7 +5,12 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from psycopg.errors import UndefinedTable
 from pydantic import BaseModel, Field, HttpUrl
+from sqlalchemy.exc import DBAPIError, OperationalError, ProgrammingError
+
+from app.worlds import router as worlds_router
 
 SCENARIO_DIRECTORY = Path(__file__).resolve().parents[3] / "data" / "scenarios"
 
@@ -48,6 +53,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Parallax API", version="0.1.0", lifespan=lifespan)
+app.include_router(worlds_router)
+
+
+@app.exception_handler(OperationalError)
+@app.exception_handler(ProgrammingError)
+async def database_unavailable(_request: Request, error: DBAPIError) -> JSONResponse:
+    if not isinstance(error, OperationalError) and not isinstance(error.orig, UndefinedTable):
+        raise error
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "World storage is unavailable. Check PostgreSQL and the database migrations."},
+    )
 
 
 @app.get("/health")
