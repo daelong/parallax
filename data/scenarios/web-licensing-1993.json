@@ -1,0 +1,17 @@
+{
+  "id": "web-licensing-1993",
+  "title": "만약 월드 와이드 웹이 무료로 공개되지 않았다면?",
+  "divergence_date": "1993-04-30",
+  "historical_summary": "1989년 CERN의 팀 버너스리는 연구 정보를 찾고 공유하는 데 필요한 하이퍼텍스트 시스템을 제안했다. CERN은 1993년 4월 30일 이 제안에서 출발한 월드 와이드 웹의 소프트웨어를 퍼블릭 도메인에 공개했다.",
+  "intervention": "CERN이 분기점에서 웹 소프트웨어에 유료 라이선스를 도입했다고 가정한다.",
+  "sources": [
+    {
+      "title": "CERN — The birth of the Web",
+      "url": "https://home.cern/science/computing/the-birth-of-the-web"
+    },
+    {
+      "title": "Tim Berners-Lee — Information Management: A Proposal",
+      "url": "https://www.w3.org/History/1989/proposal.html"
+    }
+  ]
+}
