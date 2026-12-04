@@ -1,6 +1,6 @@
 # Parallax
 
-실제 역사에 근거해 사용자의 선택에 따라 달라지는 세계선을 탐색하는 대체 역사 시뮬레이터입니다. 첫 시나리오는 1993년 CERN의 웹 소프트웨어 공개를 분기점으로 삼습니다. [프로젝트 계획서](PARALLAX_PROJECT_PLAN.md) · [기술 스택](TECH_STACK.md)
+사용자가 상상한 세계를 한 문장으로 시작하는 시뮬레이터입니다. 대체 역사나 창작 세계를 입력하면 LLM이 시작 시점, 초기 상태, 첫 사건과 선택지를 구성합니다. 1993년 CERN의 웹 공개를 바꿔 보는 예시도 플레이할 수 있습니다. [프로젝트 계획서](PARALLAX_PROJECT_PLAN.md) · [기술 스택](TECH_STACK.md)
 
 ## 웹에서 플레이하기
 
@@ -12,7 +12,7 @@ npm ci
 npm run dev -- --hostname 127.0.0.1
 ```
 
-[게임 화면](http://127.0.0.1:3000)에서 시뮬레이션을 시작하고, 개입할 방법을 골라 다음 연도로 진행합니다. 실제 역사와 출처는 역사 기록에서, 저장된 가상 사건은 타임라인에서 확인할 수 있습니다. 같은 브라우저에서 새로고침하면 마지막 세계선을 이어갑니다.
+[게임 화면](http://127.0.0.1:3000)에서 상상한 세계를 8~1,000자로 입력하고 **세계 만들기**를 누릅니다. 생성한 세계의 첫 사건과 제안된 선택지를 확인할 수 있습니다. 같은 브라우저에서 새로고침하면 마지막 세계를 다시 엽니다. CERN 예시에서는 실제 역사와 출처를 읽고 2010년까지 턴을 진행할 수 있습니다.
 
 웹 앱은 기본적으로 `http://127.0.0.1:8000`에 있는 API를 사용합니다. API를 다른 포트에서 실행했다면 `PARALLAX_API_URL=http://127.0.0.1:8001 npm run dev`처럼 지정하세요.
 
@@ -30,6 +30,16 @@ docker compose up -d --wait postgres
 
 macOS에서 Docker Desktop을 사용하고 `docker` 명령을 찾을 수 없으면 `"$HOME/.docker/bin/docker" compose up -d --wait postgres`로 실행할 수 있습니다. 기본 PostgreSQL은 로컬의 `127.0.0.1:5433`을 사용합니다. 다른 DB를 사용할 때는 마이그레이션과 API 실행 전에 `DATABASE_URL`을 설정하세요.
 
+### 자유 세계 생성에 Gemini 연결하기
+
+Google AI Studio에서 무료 티어(Free Tier) 프로젝트의 API 키를 만듭니다. 기본 모델 `gemini-3.5-flash-lite`의 Standard 요청은 무료 티어에서 입력·출력 토큰이 무료이며, 프로젝트별 사용 한도가 적용됩니다. [API 키 발급](https://aistudio.google.com/api-keys) · [모델 요금](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite#pricing) · [사용 한도](https://aistudio.google.com/docs/rate-limits)
+
+저장소 루트의 `.env`에 `GEMINI_API_KEY`를 설정합니다. `.env`가 없다면 설정 예시 파일을 복사해 시작할 수 있습니다. 모델을 바꾸려면 `GEMINI_MODEL`을 지정합니다. FastAPI 서버에서만 키를 사용하며, `.env`를 저장하면 다음 생성 요청부터 적용됩니다. 서버 프로세스에 같은 이름의 환경 변수가 설정돼 있으면 그 값이 우선합니다. [설정 예시](.env.example)
+
+자유 입력은 Google Gemini API로 전송되며, 생성된 초기 설정은 PostgreSQL에 저장됩니다. Google은 무료 티어의 입력을 제품 개선에 사용할 수 있습니다. [Gemini API 약관](https://aistudio.google.com/docs/terms)
+
+API에서는 `POST /api/v1/worlds/custom`에 `premise`와 `request_key`를 보냅니다. 이후 같은 세계 ID를 `GET /api/v1/worlds/{world_id}`로 조회할 수 있습니다.
+
 터미널에서 API 호출을 확인할 수 있습니다.
 
 ```sh
@@ -40,7 +50,7 @@ curl -fsS http://127.0.0.1:8000/api/v1/scenarios/web-licensing-1993
 
 브라우저의 [Swagger UI](http://127.0.0.1:8000/docs)에서도 시나리오 목록과 상세 정보를 호출할 수 있습니다. 상세 응답에서 실제 역사 요약, 가상의 사용자 개입, 원문 출처를 확인할 수 있습니다.
 
-## 세계선 생성과 진행
+## CERN 예시 세계선 생성과 진행
 
 1. Swagger의 `POST /api/v1/worlds`에 아래 정보를 보내 세계선을 생성합니다.
 

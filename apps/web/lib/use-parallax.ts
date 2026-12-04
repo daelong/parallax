@@ -19,11 +19,25 @@ export type Scenario = {
 
 export type World = {
   world_id: string;
-  scenario_id: string;
+  scenario_id: string | null;
   current_year: number;
   head_snapshot_id: string;
   status: 'ready';
-  state: { confirmed_assumptions: string[] };
+  state: {
+    confirmed_assumptions: string[];
+    custom?: {
+      premise: string;
+      setup: {
+        title: string;
+        start_year: number;
+        start_label: string;
+        summary: string;
+        assumptions: string[];
+        opening_event: { title: string; description: string };
+        choices: string[];
+      };
+    } | null;
+  };
 };
 
 export type WorldEvent = {
@@ -40,9 +54,10 @@ type Turn = Timeline & Pick<World, 'current_year' | 'head_snapshot_id'> & { turn
 type LoadedWorld = { world: World; events: WorldEvent[] };
 type Operation = 'load' | 'start' | 'advance';
 type PendingRequest = { payload: string; key: string };
+type StartPayload = { scenario_id: string; intervention: string } | { premise: string };
 
 class ApiError extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly code?: string) {
     super(`Parallax API status ${status}`);
   }
 }
@@ -54,16 +69,20 @@ async function request<T>(path: string, signal: AbortSignal, body?: object): Pro
     body: JSON.stringify(body),
   };
   const response = await fetch(`/api/v1${path}`, { ...options, signal, cache: 'no-store' });
-  if (!response.ok) throw new ApiError(response.status);
+  if (!response.ok) {
+    const detail: unknown = (await response.json().catch(() => null))?.detail;
+    const code = typeof detail === 'object' && detail !== null && 'code' in detail && typeof detail.code === 'string'
+      ? detail.code
+      : undefined;
+    throw new ApiError(response.status, code);
+  }
   return (await response.json()) as T;
 }
 
 async function loadWorld(worldId: string, signal: AbortSignal): Promise<LoadedWorld> {
   const path = `/worlds/${encodeURIComponent(worldId)}`;
-  const [world, timeline] = await Promise.all([
-    request<World>(path, signal),
-    request<Timeline>(`${path}/timeline`, signal),
-  ]);
+  const world = await request<World>(path, signal);
+  const timeline = await request<Timeline>(`${path}/timeline`, signal);
   return { world, events: timeline.events.filter((event) => event.year <= world.current_year) };
 }
 
@@ -118,6 +137,16 @@ function hasStatus(error: unknown, status: number): boolean {
 }
 
 function errorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiError) {
+    switch (error.code) {
+      case 'generation_unavailable':
+        return '지금은 세계선 생성 서비스를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.';
+      case 'generation_refused':
+        return '이 전제로는 세계선을 만들 수 없습니다. 전제를 바꿔 다시 시도해 주세요.';
+      case 'generation_failed':
+        return '세계선 생성 결과를 처리하지 못했습니다. 다시 시도해 주세요.';
+    }
+  }
   if (error instanceof TypeError || (error instanceof ApiError && error.status >= 500)) {
     return '서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.';
   }
@@ -136,6 +165,7 @@ export function useParallax() {
   const activeOperation = useRef<AbortController | null>(null);
   const activeWorldId = useRef<string | null>(null);
   const pendingStart = useRef<PendingRequest | null>(null);
+  const pendingCustomStart = useRef<PendingRequest | null>(null);
   const pendingTurn = useRef<PendingRequest | null>(null);
 
   const begin = useCallback((operation: Operation) => {
@@ -205,23 +235,27 @@ export function useParallax() {
     };
   }, [reload]);
 
-  async function start(): Promise<boolean> {
-    if (!scenario) return false;
+  async function startWorld(payload: StartPayload): Promise<boolean> {
     const controller = begin('start');
     if (!controller) return false;
     const { signal } = controller;
+    const isCustom = 'premise' in payload;
+    const pending = isCustom ? pendingCustomStart : pendingStart;
 
     try {
-      const payload = { scenario_id: scenario.id, intervention: scenario.intervention };
-      pendingStart.current = pendingKey(pendingStart.current, payload);
-      const created = await request<Pick<World, 'world_id'>>('/worlds', signal, {
-        ...payload,
-        request_key: pendingStart.current.key,
-      });
-      const result = await loadWorld(created.world_id, signal);
+      pending.current = pendingKey(pending.current, payload);
+      const body = { ...payload, request_key: pending.current.key };
+      let result: LoadedWorld;
+      if (isCustom) {
+        const world = await request<World>('/worlds/custom', signal, body);
+        result = { world, events: [] };
+      } else {
+        const created = await request<Pick<World, 'world_id'>>('/worlds', signal, body);
+        result = await loadWorld(created.world_id, signal);
+      }
       if (signal.aborted) return false;
 
-      pendingStart.current = null;
+      pending.current = null;
       pendingTurn.current = null;
       activeWorldId.current = result.world.world_id;
       saveWorldId(result.world.world_id);
@@ -229,7 +263,7 @@ export function useParallax() {
       return true;
     } catch (error) {
       if (!signal.aborted) {
-        if (hasStatus(error, 409)) pendingStart.current = null;
+        if (hasStatus(error, 409)) pending.current = null;
         setError(errorMessage(error, '새 세계선을 시작하지 못했습니다. 다시 시도해 주세요.'));
       }
       return false;
@@ -238,8 +272,17 @@ export function useParallax() {
     }
   }
 
+  async function start(): Promise<boolean> {
+    if (!scenario) return false;
+    return startWorld({ scenario_id: scenario.id, intervention: scenario.intervention });
+  }
+
+  function startCustom(premise: string): Promise<boolean> {
+    return startWorld({ premise: premise.trim() });
+  }
+
   const world = loaded?.world ?? null;
-  const nextYear = world && world.current_year < END_YEAR
+  const nextYear = world && world.scenario_id !== null && world.current_year < END_YEAR
     ? Math.min(world.current_year + YEARS_PER_TURN, END_YEAR)
     : null;
 
@@ -310,5 +353,5 @@ export function useParallax() {
     }
   }
 
-  return { scenario, world, events: loaded?.events ?? [], busy, error, reload, start, advance, nextYear };
+  return { scenario, world, events: loaded?.events ?? [], busy, error, reload, start, startCustom, advance, nextYear };
 }

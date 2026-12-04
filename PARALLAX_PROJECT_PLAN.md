@@ -41,6 +41,12 @@
 
 ## 1. 프로젝트 개요
 
+### 현재 개발 방향
+
+플레이어가 처음부터 자신의 세계를 정한다. 대체 역사나 창작 세계를 문장으로 입력하면 LLM이 시작 시점, 초기 설정, 첫 사건과 선택지를 만들고 서버가 초기 상태를 저장한다. 이어지는 턴에서는 플레이어의 선택이나 직접 입력한 개입을 바탕으로 같은 세계를 발전시킨다. 1993년 CERN 시나리오는 바로 플레이할 수 있는 예시로 유지한다.
+
+3일차 개발 목표는 자유 입력부터 초기 설정 저장까지다. 4일차에는 저장된 세계를 LLM으로 여러 턴 진행한다. 과거 스냅샷 분기와 비교는 기본 진행 흐름을 검증한 뒤 구현한다. 아래의 4주 로드맵에는 초기 설계 순서가 기록되어 있다.
+
 ### 1.1 배경 및 문제 정의
 
 일반적인 LLM에 “만약 역사가 다르게 전개되었다면?”이라는 질문을 하면 흥미로운 답변을 얻을 수 있다. 그러나 여러 번 대화를 이어가거나 복잡한 시나리오를 생성할 경우 다음 문제가 발생한다.
@@ -148,7 +154,7 @@ flowchart TD
 | F11 | P1       | 세계선 트리                | 분기 관계를 인터랙티브 그래프로 탐색할 수 있다.         |
 | F12 | P1       | 평행세계 뉴스              | 이미 확정된 가상 사건을 기사 형식으로 재구성한다.       |
 | F13 | P2       | NPC 대화                   | 현재 세계선의 정보만 아는 가상 시민과 대화한다.         |
-| F14 | P2       | 자유 시나리오 입력         | 등록된 시나리오 이외의 역사적 질문을 처리한다.          |
+| F14 | P0       | 자유 세계 생성             | 대체 역사나 창작 세계를 입력해 LLM이 생성한 초기 설정을 저장한다. |
 
 P0는 첫 번째 배포에서 필요한 범위, P1은 MVP가 안정된 뒤 추가할 기능, P2는 차기 버전이다.
 
@@ -172,7 +178,7 @@ P0는 첫 번째 배포에서 필요한 범위, P1은 MVP가 안정된 뒤 추�
 | ------------- | ------------------------------------ | ------------------------------------------------ |
 | Frontend      | Next.js, TypeScript, Tailwind CSS    | 타임라인 UI, API 연동, 반응형 웹                 |
 | Backend       | Python, FastAPI                      | AI 파이프라인 구현, REST API, 스키마 기반 검증   |
-| LLM           | OpenAI 또는 호환 LLM API 중 1개      | 구조화된 출력과 도구 호출 활용, 초기 구현 단순화 |
+| LLM           | Google Gemini API (`gemini-3.5-flash-lite`) | 구조화된 JSON으로 자유 세계의 초기 설정 생성 |
 | Embedding     | BGE-M3 (로컬 또는 별도 추론 서비스)  | 한국어·영어 역사 문서의 다국어 검색 후보         |
 | Vector DB     | Qdrant                               | 문서 벡터 검색 및 메타데이터 필터링              |
 | Database      | PostgreSQL                           | 세계선, 사건, 스냅샷, 실행 로그의 영속 저장      |
@@ -863,7 +869,7 @@ LLM-as-a-Judge 또는 RAG 평가 도구는 보조적으로 사용한다. 동일 
 월 비용 = 월간 턴 수 × 평균 턴 비용 + 임베딩/인프라/모니터링 비용
 ```
 
-토큰 단가는 선택한 모델의 실제 가격을 적용한다. 현재 모델이나 호스팅 서비스가 확정되지 않았으므로 특정 월 운영비를 제시하지 않는다.
+Gemini 3.5 Flash-Lite의 Standard 요청은 무료 티어에서 입력·출력 토큰이 무료이며, 프로젝트별 사용 한도가 적용된다. 월 운영비는 실제 사용량, 적용 요금, 인프라 비용을 기준으로 계산한다. [모델 요금](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite#pricing) · [사용 한도](https://aistudio.google.com/docs/rate-limits)
 
 ## 15. 레포지토리 구조 및 개발 환경
 
@@ -925,9 +931,8 @@ parallax/
 
 ```dotenv
 APP_ENV=development
-LLM_PROVIDER=openai
-OPENAI_API_KEY=
-LLM_MODEL=
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-3.5-flash-lite
 EMBEDDING_MODEL=BAAI/bge-m3
 DATABASE_URL=postgresql://parallax:local_password@localhost:5432/parallax
 QDRANT_URL=http://localhost:6333
@@ -1109,6 +1114,7 @@ Parallax의 직접적인 서비스 도메인은 역사와 게임이지만, 핵�
 
 - FastAPI: <https://fastapi.tiangolo.com/>
 - Next.js: <https://nextjs.org/docs>
+- [Gemini 3.5 Flash-Lite 모델 문서](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite)
 - LangGraph: <https://docs.langchain.com/>
 - Qdrant: <https://qdrant.tech/documentation/>
 - PostgreSQL: <https://www.postgresql.org/docs/>

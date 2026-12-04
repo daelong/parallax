@@ -33,7 +33,7 @@ class World(Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
-    scenario_id: Mapped[str] = mapped_column(sa.Text)
+    scenario_id: Mapped[str | None] = mapped_column(sa.Text)
     initial_intervention: Mapped[str] = mapped_column(sa.Text)
     request_key: Mapped[str] = mapped_column(sa.Text)
     head_snapshot_id: Mapped[UUID]

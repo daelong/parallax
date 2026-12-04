@@ -8,6 +8,13 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from .db import Turn, World, WorldEvent, WorldSnapshot, get_session
+from .world_generation import (
+    GeneratedWorldSetup,
+    GenerationFailed,
+    GenerationRefused,
+    GenerationUnavailable,
+    generate_world_setup,
+)
 
 router = APIRouter(prefix="/api/v1/worlds", tags=["Worlds"])
 
@@ -25,6 +32,13 @@ class CreateWorldRequest(BaseModel):
     request_key: RequestKey = Field(examples=["create-world-001"])
 
 
+class CreateCustomWorldRequest(BaseModel):
+    premise: Annotated[RequiredText, StringConstraints(strip_whitespace=True, min_length=8, max_length=1000)] = Field(
+        examples=["1990년대부터 인터넷을 쓰려면 국가의 허가가 필요한 세계", "기억을 사고파는 도시에서 기억 하나가 사라진다"]
+    )
+    request_key: RequestKey = Field(examples=["custom-world-001"])
+
+
 class AdvanceTurnRequest(BaseModel):
     expected_head_snapshot_id: UUID = Field(
         description="Copy the current head_snapshot_id from the world response.",
@@ -37,14 +51,20 @@ class AdvanceTurnRequest(BaseModel):
 
 class WorldResponse(BaseModel):
     world_id: UUID
-    scenario_id: str
+    scenario_id: str | None
     current_year: int
     head_snapshot_id: UUID
     status: Literal["ready"] = "ready"
 
 
+class CustomWorldState(BaseModel):
+    premise: str
+    setup: GeneratedWorldSetup
+
+
 class SnapshotState(BaseModel):
     confirmed_assumptions: list[str]
+    custom: CustomWorldState | None = None
 
 
 class WorldDetailResponse(WorldResponse):
@@ -80,6 +100,63 @@ def _get_world_or_404(session: Session, world_id: UUID, *, lock: bool = False) -
     return world
 
 
+def _world_detail(world: World, snapshot: WorldSnapshot) -> WorldDetailResponse:
+    return WorldDetailResponse(
+        world_id=world.id,
+        scenario_id=world.scenario_id,
+        current_year=snapshot.year,
+        head_snapshot_id=snapshot.id,
+        state=SnapshotState.model_validate(snapshot.state_json),
+    )
+
+
+def _initial_world_for_request(
+    session: Session, request_key: str, *, scenario_id: str | None, intervention: str
+) -> WorldDetailResponse | None:
+    world = session.scalar(select(World).where(World.request_key == request_key))
+    if world is None:
+        return None
+    if (world.scenario_id, world.initial_intervention) != (scenario_id, intervention):
+        raise HTTPException(status_code=409, detail="Request key was already used with a different payload")
+    snapshot = session.scalars(
+        select(WorldSnapshot).where(WorldSnapshot.world_id == world.id, WorldSnapshot.turn_id.is_(None))
+    ).one()
+    return _world_detail(world, snapshot)
+
+
+def _insert_initial_world(
+    session: Session, *, scenario_id: str | None, intervention: str, request_key: str, year: int, state: SnapshotState
+) -> WorldDetailResponse | None:
+    world_id, snapshot_id = uuid4(), uuid4()
+    inserted_id = session.scalar(
+        insert(World)
+        .values(
+            id=world_id,
+            scenario_id=scenario_id,
+            initial_intervention=intervention,
+            request_key=request_key,
+            head_snapshot_id=snapshot_id,
+        )
+        .on_conflict_do_nothing(index_elements=[World.request_key])
+        .returning(World.id)
+    )
+    if inserted_id is None:
+        return None
+    session.add(WorldSnapshot(
+        id=snapshot_id,
+        world_id=world_id,
+        year=year,
+        state_json=state.model_dump(mode="json", exclude_none=True),
+    ))
+    return WorldDetailResponse(
+        world_id=world_id,
+        scenario_id=scenario_id,
+        current_year=year,
+        head_snapshot_id=snapshot_id,
+        state=state,
+    )
+
+
 @router.post(
     "",
     status_code=201,
@@ -91,49 +168,81 @@ def create_world(payload: CreateWorldRequest, request: Request, session: Databas
 
     with session.begin():
         if scenario is not None:
-            world_id, snapshot_id = uuid4(), uuid4()
-            inserted_id = session.scalar(
-                insert(World)
-                .values(
-                    id=world_id,
-                    scenario_id=scenario.id,
-                    initial_intervention=payload.intervention,
-                    request_key=payload.request_key,
-                    head_snapshot_id=snapshot_id,
-                )
-                .on_conflict_do_nothing(index_elements=[World.request_key])
-                .returning(World.id)
+            created = _insert_initial_world(
+                session,
+                scenario_id=scenario.id,
+                intervention=payload.intervention,
+                request_key=payload.request_key,
+                year=scenario.divergence_date.year,
+                state=SnapshotState(confirmed_assumptions=[payload.intervention]),
             )
-            if inserted_id is not None:
-                snapshot = WorldSnapshot(
-                    id=snapshot_id,
-                    world_id=world_id,
-                    year=scenario.divergence_date.year,
-                    state_json={"confirmed_assumptions": [payload.intervention]},
-                )
-                session.add(snapshot)
-                return WorldResponse(
-                    world_id=world_id,
-                    scenario_id=scenario.id,
-                    current_year=snapshot.year,
-                    head_snapshot_id=snapshot.id,
-                )
+            if created is not None:
+                return created
 
-        world = session.scalar(select(World).where(World.request_key == payload.request_key))
-        if world is None:
-            raise HTTPException(status_code=404, detail="Scenario not found")
-        if (world.scenario_id, world.initial_intervention) != (payload.scenario_id, payload.intervention):
-            raise HTTPException(status_code=409, detail="Request key was already used with a different payload")
-
-        initial_snapshot = session.scalars(
-            select(WorldSnapshot).where(WorldSnapshot.world_id == world.id, WorldSnapshot.turn_id.is_(None))
-        ).one()
-        return WorldResponse(
-            world_id=world.id,
-            scenario_id=world.scenario_id,
-            current_year=initial_snapshot.year,
-            head_snapshot_id=initial_snapshot.id,
+        existing = _initial_world_for_request(
+            session, payload.request_key, scenario_id=payload.scenario_id, intervention=payload.intervention
         )
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Scenario not found")
+        return existing
+
+
+@router.post(
+    "/custom",
+    status_code=201,
+    responses={
+        409: {"description": "Request key reused"},
+        422: {"description": "Invalid premise or premise declined by the model"},
+        502: {"description": "Invalid generation result"},
+        503: {"description": "World generation is unavailable"},
+    },
+)
+def create_custom_world(payload: CreateCustomWorldRequest, session: DatabaseSession) -> WorldDetailResponse:
+    """Generate and save the opening setup for a user-created world."""
+    with session.begin():
+        existing = _initial_world_for_request(
+            session, payload.request_key, scenario_id=None, intervention=payload.premise
+        )
+        if existing is not None:
+            return existing
+
+    # Release the database connection while waiting for the model.
+    try:
+        setup = generate_world_setup(payload.premise)
+    except GenerationUnavailable as error:
+        raise HTTPException(
+            503, detail={"code": "generation_unavailable", "message": "World generation is unavailable."}
+        ) from error
+    except GenerationRefused as error:
+        raise HTTPException(
+            422, detail={"code": "generation_refused", "message": "Try a different premise."}
+        ) from error
+    except GenerationFailed as error:
+        raise HTTPException(
+            502, detail={"code": "generation_failed", "message": "The generated setup did not pass validation."}
+        ) from error
+
+    with session.begin():
+        created = _insert_initial_world(
+            session,
+            scenario_id=None,
+            intervention=payload.premise,
+            request_key=payload.request_key,
+            year=setup.start_year,
+            state=SnapshotState(
+                confirmed_assumptions=setup.assumptions,
+                custom=CustomWorldState(premise=payload.premise, setup=setup),
+            ),
+        )
+        if created is not None:
+            return created
+
+        existing = _initial_world_for_request(
+            session, payload.request_key, scenario_id=None, intervention=payload.premise
+        )
+        if existing is None:
+            raise RuntimeError("World request conflicted without a saved world")
+        return existing
 
 
 @router.get("/{world_id}", responses={404: {"description": "World not found"}})
@@ -141,13 +250,7 @@ def read_world(world_id: UUID, session: DatabaseSession) -> WorldDetailResponse:
     """Get the latest committed world state."""
     world = _get_world_or_404(session, world_id)
     snapshot = session.scalars(select(WorldSnapshot).where(WorldSnapshot.id == world.head_snapshot_id)).one()
-    return WorldDetailResponse(
-        world_id=world.id,
-        scenario_id=world.scenario_id,
-        current_year=snapshot.year,
-        head_snapshot_id=snapshot.id,
-        state=SnapshotState.model_validate(snapshot.state_json),
-    )
+    return _world_detail(world, snapshot)
 
 
 @router.get("/{world_id}/timeline", responses={404: {"description": "World not found"}})
@@ -169,12 +272,15 @@ def read_timeline(world_id: UUID, session: DatabaseSession) -> TimelineResponse:
         400: {"description": "Target year is outside the allowed range"},
         404: {"description": "World not found"},
         409: {"description": "Snapshot no longer current or request key reused"},
+        501: {"description": "Turn generation for user-created worlds is unavailable"},
     },
 )
 def advance_turn(world_id: UUID, payload: AdvanceTurnRequest, session: DatabaseSession) -> TurnResponse:
     """Advance to a target year and commit a deterministic fictional event."""
     with session.begin():
         world = _get_world_or_404(session, world_id, lock=True)
+        if world.scenario_id is None:
+            raise HTTPException(status_code=501, detail="Turn generation for user-created worlds is not available yet")
         existing_turn = session.scalar(
             select(Turn).where(Turn.world_id == world_id, Turn.request_key == payload.request_key)
         )
