@@ -36,6 +36,13 @@ export type World = {
         opening_event: { title: string; description: string };
         choices: string[];
       };
+      progress?: {
+        turn_number: number;
+        time_label: string;
+        summary: string;
+        choices: string[];
+        action: { choice_index: number | null; intervention: string | null; label: string | null };
+      } | null;
     } | null;
   };
 };
@@ -47,14 +54,22 @@ export type WorldEvent = {
   description: string;
   domain: string;
   kind: 'simulated';
+  turn_number?: number | null;
 };
 
 type Timeline = { world_id: string; events: WorldEvent[] };
-type Turn = Timeline & Pick<World, 'current_year' | 'head_snapshot_id'> & { turn_id: string };
+type Turn = Timeline & Pick<World, 'current_year' | 'head_snapshot_id'> & {
+  turn_id: string;
+  state?: World['state'] | null;
+};
 type LoadedWorld = { world: World; events: WorldEvent[] };
 type Operation = 'load' | 'start' | 'advance';
 type PendingRequest = { payload: string; key: string };
 type StartPayload = { scenario_id: string; intervention: string } | { premise: string };
+type TurnPayload =
+  | { target_year: number; intervention: string | null }
+  | { choice_index?: number; intervention?: string };
+type CustomTurnAction = { choiceIndex?: number; intervention?: string };
 
 class ApiError extends Error {
   constructor(readonly status: number, readonly code?: string) {
@@ -83,7 +98,11 @@ async function loadWorld(worldId: string, signal: AbortSignal): Promise<LoadedWo
   const path = `/worlds/${encodeURIComponent(worldId)}`;
   const world = await request<World>(path, signal);
   const timeline = await request<Timeline>(`${path}/timeline`, signal);
-  return { world, events: timeline.events.filter((event) => event.year <= world.current_year) };
+  const turnNumber = world.state.custom?.progress?.turn_number ?? 0;
+  const events = world.scenario_id === null
+    ? timeline.events.filter((event) => event.turn_number != null && event.turn_number <= turnNumber)
+    : timeline.events.filter((event) => event.year <= world.current_year);
+  return { world, events };
 }
 
 function readSavedWorldId(): string | null {
@@ -136,13 +155,15 @@ function hasStatus(error: unknown, status: number): boolean {
   return error instanceof ApiError && error.status === status;
 }
 
-function errorMessage(error: unknown, fallback: string): string {
+function errorMessage(error: unknown, fallback: string, operation: 'start' | 'advance' = 'start'): string {
   if (error instanceof ApiError) {
     switch (error.code) {
       case 'generation_unavailable':
         return '지금은 세계선 생성 서비스를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.';
       case 'generation_refused':
-        return '이 전제로는 세계선을 만들 수 없습니다. 전제를 바꿔 다시 시도해 주세요.';
+        return operation === 'advance'
+          ? '이 내용으로는 세계선을 진행할 수 없습니다. 다른 선택이나 개입으로 다시 시도해 주세요.'
+          : '이 전제로는 세계선을 만들 수 없습니다. 전제를 바꿔 다시 시도해 주세요.';
       case 'generation_failed':
         return '세계선 생성 결과를 처리하지 못했습니다. 다시 시도해 주세요.';
     }
@@ -286,19 +307,17 @@ export function useParallax() {
     ? Math.min(world.current_year + YEARS_PER_TURN, END_YEAR)
     : null;
 
-  async function advance(intervention?: string): Promise<boolean> {
-    if (!loaded || nextYear === null) return false;
+  async function advanceWorld({ world, events }: LoadedWorld, action: TurnPayload): Promise<boolean> {
     const controller = begin('advance');
     if (!controller) return false;
     const { signal } = controller;
-    const { world, events } = loaded;
     const worldId = world.world_id;
+    const isCustom = world.scenario_id === null;
 
     try {
       const payload = {
         expected_head_snapshot_id: world.head_snapshot_id,
-        target_year: nextYear,
-        intervention: intervention?.trim() || null,
+        ...action,
       };
       pendingTurn.current = pendingKey(pendingTurn.current, { worldId, ...payload });
       const turn = await request<Turn>(`/worlds/${encodeURIComponent(worldId)}/turns`, signal, {
@@ -307,16 +326,18 @@ export function useParallax() {
       });
       if (signal.aborted) return false;
 
-      pendingTurn.current = null;
+      if (isCustom && !turn.state) throw new ApiError(502, 'generation_failed');
       const assumptions = world.state.confirmed_assumptions;
+      const state = turn.state ?? {
+        confirmed_assumptions: action.intervention ? [...assumptions, action.intervention] : assumptions,
+      };
+      pendingTurn.current = null;
       setLoaded({
         world: {
           ...world,
           current_year: turn.current_year,
           head_snapshot_id: turn.head_snapshot_id,
-          state: {
-            confirmed_assumptions: payload.intervention ? [...assumptions, payload.intervention] : assumptions,
-          },
+          state,
         },
         events: [...events, ...turn.events],
       });
@@ -329,9 +350,13 @@ export function useParallax() {
           const latest = await loadWorld(worldId, signal);
           if (signal.aborted) return false;
           setLoaded(latest);
-          setError(latest.world.current_year < END_YEAR
-            ? '세계선의 최신 상태를 불러왔습니다. 다음 턴을 다시 진행해 주세요.'
-            : '세계선의 최신 상태를 불러왔습니다. 시뮬레이션이 2010년까지 진행되었습니다.');
+          if (isCustom) {
+            setError('세계선의 최신 상태를 불러왔습니다. 새 선택지를 확인한 뒤 진행해 주세요.');
+          } else if (latest.world.current_year < END_YEAR) {
+            setError('세계선의 최신 상태를 불러왔습니다. 다음 턴을 다시 진행해 주세요.');
+          } else {
+            setError('세계선의 최신 상태를 불러왔습니다. 시뮬레이션이 2010년까지 진행되었습니다.');
+          }
         } catch (refreshError) {
           if (signal.aborted) return false;
           if (hasStatus(refreshError, 404)) {
@@ -344,8 +369,10 @@ export function useParallax() {
       } else if (hasStatus(error, 404)) {
         clearWorld(worldId);
         setError(MISSING_WORLD);
+      } else if (isCustom && hasStatus(error, 400)) {
+        setError('현재 세계선에서 사용할 수 있는 선택지를 골라 다시 시도해 주세요.');
       } else {
-        setError(errorMessage(error, '턴을 진행하지 못했습니다. 다시 시도해 주세요.'));
+        setError(errorMessage(error, '턴을 진행하지 못했습니다. 다시 시도해 주세요.', 'advance'));
       }
       return false;
     } finally {
@@ -353,5 +380,20 @@ export function useParallax() {
     }
   }
 
-  return { scenario, world, events: loaded?.events ?? [], busy, error, reload, start, startCustom, advance, nextYear };
+  async function advance(intervention?: string): Promise<boolean> {
+    if (!loaded || nextYear === null) return false;
+    return advanceWorld(loaded, { target_year: nextYear, intervention: intervention?.trim() || null });
+  }
+
+  async function advanceCustom(action?: CustomTurnAction): Promise<boolean> {
+    if (!loaded || loaded.world.scenario_id !== null) return false;
+    const intervention = action?.intervention?.trim();
+    if (intervention) return advanceWorld(loaded, { intervention });
+    return advanceWorld(loaded, action?.choiceIndex === undefined ? {} : { choice_index: action.choiceIndex });
+  }
+
+  return {
+    scenario, world, events: loaded?.events ?? [], busy, error,
+    reload, start, startCustom, advance, advanceCustom, nextYear,
+  };
 }

@@ -19,6 +19,7 @@ const START_YEAR = 1993;
 const END_YEAR = 2010;
 const MIN_PREMISE_LENGTH = 8;
 const MAX_PREMISE_LENGTH = 1000;
+const MAX_INTERVENTION_LENGTH = 500;
 const EXAMPLES = [
   {
     label: "대체 역사",
@@ -40,13 +41,15 @@ const DOMAINS: Record<string, string> = {
   politics: "정치",
   society: "사회",
   technology: "기술",
+  world: "세계",
 };
 
 type ChoiceId = (typeof CHOICES)[number]["id"];
-type Action = { kind: "load" | "preset" | "advance" } | { kind: "custom"; premise: string };
+type Action = { kind: "load" | "preset" | "advance" | "advanceCustom" } | { kind: "custom"; premise: string };
 type Game = ReturnType<typeof useParallax>;
 type World = NonNullable<Game["world"]>;
 type CustomWorld = NonNullable<World["state"]["custom"]>;
+type CustomTurnSelection = { kind: "observe" | "intervention" } | { kind: "choice"; index: number; snapshotId: string };
 
 function yearPosition(year: number) {
   return `${Math.max(0, Math.min(100, ((year - START_YEAR) / (END_YEAR - START_YEAR)) * 100))}%`;
@@ -142,42 +145,180 @@ function ErrorMessage({ message, onRetry }: { message: string; onRetry: () => vo
   );
 }
 
-function CustomWorldOpening({ world }: { world: CustomWorld }) {
-  const { premise, setup } = world;
+function OpeningEvent({ event }: { event: CustomWorld["setup"]["opening_event"] }) {
+  return (
+    <section className="opening-event" aria-labelledby="opening-event-title">
+      <p className="section-label">첫 가상 사건</p>
+      <h3 id="opening-event-title">{event.title}</h3>
+      <p>{event.description}</p>
+    </section>
+  );
+}
+
+function CustomTurnControls({ choices, snapshotId, busy, advancing, error, onAdvance }: {
+  choices: string[];
+  snapshotId: string;
+  busy: boolean;
+  advancing: boolean;
+  error: string | null;
+  onAdvance: Game["advanceCustom"];
+}) {
+  const [selection, setSelection] = useState<CustomTurnSelection>({ kind: "observe" });
+  const [draft, setDraft] = useState("");
+  const intervention = draft.trim();
+  const interventionLength = Array.from(intervention).length;
+  const staleChoice = selection.kind === "choice" && (
+    selection.snapshotId !== snapshotId || selection.index >= choices.length
+  );
+  const invalidIntervention = selection.kind === "intervention" && (
+    interventionLength === 0 || interventionLength > MAX_INTERVENTION_LENGTH
+  );
+  const canAdvance = !busy && !staleChoice && !invalidIntervention;
+
+  async function submitTurn() {
+    if (!canAdvance) return;
+    const turnAction = selection.kind === "choice" ? { choiceIndex: selection.index }
+      : selection.kind === "intervention" ? { intervention }
+      : undefined;
+
+    if (await onAdvance(turnAction)) {
+      setSelection({ kind: "observe" });
+      setDraft("");
+    }
+  }
+
+  return (
+    <form className="custom-turn-form" aria-busy={advancing} onSubmit={(event) => {
+      event.preventDefault();
+      void submitTurn();
+    }}>
+      <fieldset className="choices" disabled={busy}>
+        <legend>다음에 무엇을 할까요?</legend>
+        {choices.map((suggestion, index) => (
+          <label className="choice" key={suggestion}>
+            <input
+              type="radio"
+              name="custom-turn-action"
+              checked={selection.kind === "choice" && !staleChoice && selection.index === index}
+              onChange={() => setSelection({ kind: "choice", index, snapshotId })}
+            />
+            <span className="choice-indicator" aria-hidden="true" />
+            <span>{suggestion}</span>
+          </label>
+        ))}
+        <label className="choice">
+          <input
+            type="radio"
+            name="custom-turn-action"
+            checked={selection.kind === "intervention"}
+            onChange={() => setSelection({ kind: "intervention" })}
+          />
+          <span className="choice-indicator" aria-hidden="true" />
+          <span>직접 개입하기</span>
+        </label>
+        {selection.kind === "intervention" ? (
+          <div className="intervention-field">
+            <label htmlFor="turn-intervention">하고 싶은 행동</label>
+            <textarea
+              id="turn-intervention"
+              name="intervention"
+              rows={3}
+              value={draft}
+              maxLength={MAX_INTERVENTION_LENGTH * 2}
+              placeholder="예시로 기억 시장을 운영하는 길드와 협상을 시작해 보세요."
+              aria-describedby="intervention-length"
+              aria-invalid={interventionLength > MAX_INTERVENTION_LENGTH || undefined}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+            <p id="intervention-length" className="premise-length" data-too-long={interventionLength > MAX_INTERVENTION_LENGTH}>
+              {interventionLength > 0 ? `${interventionLength}자 · ` : ""}1~{MAX_INTERVENTION_LENGTH}자
+            </p>
+          </div>
+        ) : null}
+        <label className="choice">
+          <input
+            type="radio"
+            name="custom-turn-action"
+            checked={selection.kind === "observe"}
+            onChange={() => setSelection({ kind: "observe" })}
+          />
+          <span className="choice-indicator" aria-hidden="true" />
+          <span>개입 없이 진행</span>
+        </label>
+      </fieldset>
+      {error ? <p className="play-error" role="alert">{error}</p> : null}
+      {staleChoice && !error ? <p className="turn-instruction" role="status">현재 세계에 제안된 선택지를 다시 골라 주세요.</p> : null}
+      <button type="submit" className="button button-primary advance-button" disabled={!canAdvance}>
+        {advancing ? <><LoaderCircle className="spinner" size={17} aria-hidden="true" />다음 턴 만드는 중</> : "다음 턴 진행"}
+      </button>
+    </form>
+  );
+}
+
+function CustomWorldPlay({ world, events, busy, advancing, error, onAdvance }: {
+  world: World;
+  events: Game["events"];
+  busy: boolean;
+  advancing: boolean;
+  error: string | null;
+  onAdvance: Game["advanceCustom"];
+}) {
+  const summaryHeading = useRef<HTMLHeadingElement>(null);
+  const custom = world.state.custom;
+  if (!custom) return null;
+
+  const { premise, progress, setup } = custom;
+  const assumptions = world.state.confirmed_assumptions.length > 0 ? world.state.confirmed_assumptions : setup.assumptions;
+  const previousAction = progress?.action.intervention ?? progress?.action.label ?? (
+    progress?.action.choice_index == null ? "개입 없이 진행" : `${progress.action.choice_index + 1}번 선택지`
+  );
+
+  async function advance(action: Parameters<Game["advanceCustom"]>[0]) {
+    const succeeded = await onAdvance(action);
+    if (succeeded) requestAnimationFrame(() => summaryHeading.current?.focus());
+    return succeeded;
+  }
 
   return (
     <div className="world-opening">
+      <section aria-labelledby="overview-title">
+        <h3 id="overview-title" ref={summaryHeading} tabIndex={-1}>
+          {progress ? "현재까지의 가상 이야기" : "가상 세계 소개"}
+        </h3>
+        <p>{progress?.summary ?? setup.summary}</p>
+        {progress ? (
+          <p className="previous-action"><span className="section-label">지난 턴의 행동</span>{previousAction}</p>
+        ) : <OpeningEvent event={setup.opening_event} />}
+      </section>
+      <p className="visually-hidden" role="status">
+        {advancing ? "다음 턴의 가상 사건을 만드는 중입니다." : `${progress?.time_label ?? setup.start_label}, ${progress?.turn_number ?? 0}턴`}
+      </p>
+      <CustomTurnControls
+        key={world.world_id}
+        choices={progress?.choices ?? setup.choices}
+        snapshotId={world.head_snapshot_id}
+        busy={busy}
+        advancing={advancing}
+        error={error}
+        onAdvance={advance}
+      />
+      {events.length > 0 ? <EventTimeline events={events} custom /> : null}
       <blockquote className="premise-quote">
         <p className="section-label">내가 입력한 세계</p>
         <p className="preserve-lines">{premise}</p>
       </blockquote>
-      <section aria-labelledby="overview-title">
-        <h3 id="overview-title">가상 세계 소개</h3>
-        <p>{setup.summary}</p>
-      </section>
       <section aria-labelledby="assumptions-title">
         <h3 id="assumptions-title">세계의 기본 설정</h3>
         <ul className="world-assumptions">
-          {setup.assumptions.map((assumption, index) => <li key={index}>{assumption}</li>)}
+          {assumptions.map((assumption, index) => <li key={index}>{assumption}</li>)}
         </ul>
       </section>
-      <section className="opening-event" aria-labelledby="opening-event-title">
-        <p className="section-label">첫 가상 사건</p>
-        <h3 id="opening-event-title">{setup.opening_event.title}</h3>
-        <p>{setup.opening_event.description}</p>
-      </section>
-      <section aria-labelledby="suggested-choices-title">
-        <h3 id="suggested-choices-title">제안된 선택지</h3>
-        <ol className="suggested-choices" role="list">
-          {setup.choices.map((suggestion, index) => <li key={index}>{suggestion}</li>)}
-        </ol>
-        <p className="next-turn-note">다음 업데이트에서 이 선택지로 이야기를 이어갈 수 있습니다.</p>
-      </section>
+      {progress ? <OpeningEvent event={setup.opening_event} /> : null}
     </div>
   );
 }
 
-function EventTimeline({ events }: { events: Game["events"] }) {
+function EventTimeline({ events, custom = false }: { events: Game["events"]; custom?: boolean }) {
   return (
     <section className="events-section" aria-labelledby="events-title">
       <h3 id="events-title">가상 사건</h3>
@@ -186,7 +327,7 @@ function EventTimeline({ events }: { events: Game["events"] }) {
           {events.map((event) => (
             <li key={event.event_id} className="timeline-event">
               <div className="event-meta">
-                <span>{event.year}년</span>
+                <span>{custom ? (event.turn_number == null ? "진행 기록" : `${event.turn_number}턴`) : `${event.year}년`}</span>
                 <span className="event-domain">{DOMAINS[event.domain] ?? event.domain}</span>
               </div>
               <h4>{event.title}</h4>
@@ -209,6 +350,7 @@ export function GameScreen() {
   const playSection = useRef<HTMLElement>(null);
   const playHeading = useRef<HTMLHeadingElement>(null);
   const customWorld = game.world?.state.custom;
+  const customProgress = customWorld?.progress;
   const presetWorld = game.world?.scenario_id ? game.world : null;
   const trimmedPremise = premise.trim();
   const premiseLength = Array.from(trimmedPremise).length;
@@ -217,6 +359,9 @@ export function GameScreen() {
   const creatingWorld = game.busy === "start" && action.kind === "custom";
   const loadingExample = game.busy === "start" && action.kind === "preset";
   const customError = !busy && action.kind === "custom" && action.premise === trimmedPremise ? game.error : null;
+  const restoreError = !busy && (action.kind === "load" || (!game.world && (
+    action.kind === "advance" || action.kind === "advanceCustom"
+  ))) ? game.error : null;
   const confirmedAssumption = presetWorld?.state.confirmed_assumptions.at(-1);
 
   function focusPlay() {
@@ -245,6 +390,16 @@ export function GameScreen() {
     setAction({ kind: "advance" });
     const intervention = CHOICES.find((item) => item.id === choice)?.intervention;
     if (await game.advance(intervention)) setChoice("observe");
+  }
+
+  function advanceCustomWorld(turnAction?: Parameters<Game["advanceCustom"]>[0]) {
+    setAction({ kind: "advanceCustom" });
+    return game.advanceCustom(turnAction);
+  }
+
+  function restoreWorld() {
+    setAction({ kind: "load" });
+    void game.reload();
   }
 
   function playExample() {
@@ -336,8 +491,8 @@ export function GameScreen() {
             {creatingWorld ? <p className="visually-hidden" role="status">세계의 초기 설정과 첫 사건을 만드는 중입니다.</p> : null}
             {customError ? (
               <ErrorMessage message={customError} onRetry={() => void createWorld(trimmedPremise)} />
-            ) : !busy && game.error && action.kind === "load" ? (
-              <ErrorMessage message={game.error} onRetry={() => void game.reload()} />
+            ) : restoreError ? (
+              <ErrorMessage message={restoreError} onRetry={restoreWorld} />
             ) : null}
           </div>
         </section>
@@ -348,12 +503,24 @@ export function GameScreen() {
               <div className="panel-heading play-heading">
                 <span className="panel-icon play-icon"><Compass size={21} aria-hidden="true" /></span>
                 <div>
-                  {customWorld ? <p className="section-label">시작 시점 · {customWorld.setup.start_label}</p> : null}
+                  {customWorld ? (
+                    <p className="section-label">{customProgress ? "현재 시점" : "시작 시점"} · {customProgress?.time_label ?? customWorld.setup.start_label}</p>
+                  ) : null}
                   <h2 id="play-title" ref={playHeading} tabIndex={-1}>{customWorld?.setup.title ?? "CERN 예시 세계선"}</h2>
                 </div>
                 {presetWorld ? <span className="current-year">{presetWorld.current_year}년</span> : null}
+                {customWorld ? <span className="current-year">{customProgress ? `${customProgress.turn_number}턴` : "시작"}</span> : null}
               </div>
-              {customWorld ? <CustomWorldOpening world={customWorld} /> : presetWorld ? (
+              {customWorld ? (
+                <CustomWorldPlay
+                  world={game.world}
+                  events={game.events}
+                  busy={busy}
+                  advancing={game.busy === "advance"}
+                  error={action.kind === "advanceCustom" && !busy ? game.error : null}
+                  onAdvance={advanceCustomWorld}
+                />
+              ) : presetWorld ? (
                 <>
                   <p className="visually-hidden" role="status">
                     {game.busy === "advance" ? "다음 가상 사건을 불러오는 중입니다." : (

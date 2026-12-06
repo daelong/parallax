@@ -7,7 +7,7 @@
 | Python             | 백엔드 프로그래밍 언어                                       | 시나리오 파일을 읽고 API 요청을 처리한다. 프로젝트는 Python 3.10 이상을 요구한다.                                    |
 | FastAPI            | Python 웹 API 프레임워크                                     | 서버 시작 시 시나리오를 불러온다. 상태 확인, 시나리오 조회, 세계선 생성·진행과 타임라인 조회 API를 제공한다.         |
 | Pydantic           | Python 데이터 검증 라이브러리                                | 시나리오의 날짜와 출처 URL, 세계선 요청의 스냅샷 ID와 목표 연도 형식을 검증한다. API 응답의 데이터 구조도 정의한다.  |
-| Google Gemini API  | LLM에 텍스트와 응답 스키마를 전달하는 API                    | 기본 모델 `gemini-3.5-flash-lite`로 사용자 전제에 맞는 세계 이름, 시작 시점, 초기 설정, 첫 사건과 선택지를 생성한다. |
+| Google Gemini API  | LLM에 텍스트와 응답 스키마를 전달하는 API                    | 자유 입력으로 초기 세계를 만들고, 저장된 상태와 플레이어 선택을 바탕으로 다음 사건과 선택지를 생성한다. 기본 모델은 `gemini-3.5-flash-lite`이며 `GEMINI_MODEL`로 지정할 수 있다. |
 | Uvicorn            | Python 웹 앱을 실행하는 ASGI 서버                            | FastAPI 앱을 로컬에서 실행하고 HTTP 요청을 전달한다. 개발 중에는 `--reload`로 코드 변경 시 서버를 다시 시작한다.     |
 | JSON               | 구조화된 데이터를 표현하는 텍스트 형식                       | 첫 시나리오의 실제 역사, 가상의 사용자 개입, 출처 링크를 저장한다. API 응답도 JSON으로 반환한다.                     |
 | OpenAPI            | HTTP API의 경로와 데이터 형식을 기술하는 표준                | FastAPI가 엔드포인트와 응답 구조를 `/openapi.json`에 명세로 제공한다.                                                |
@@ -27,6 +27,6 @@
 
 세계선 API, DB 모델과 마이그레이션은 [세계선 구현](apps/api/app/worlds.py), [DB 설정](apps/api/app/db.py), [Alembic 마이그레이션](apps/api/alembic/versions), [Compose 설정](compose.yaml)에 있다.
 
-자유 세계의 초기 설정 생성과 모델 응답 검증은 [세계 생성 모듈](apps/api/app/world_generation.py)에 있다.
+자유 세계의 초기 설정과 다음 턴 생성, 모델 응답 검증은 [세계 생성 모듈](apps/api/app/world_generation.py)에 있다.
 
 이후 단계의 AI와 시각화 기술 후보는 [프로젝트 계획서의 기술 스택](PARALLAX_PROJECT_PLAN.md#4-기술-스택)에 있다.
