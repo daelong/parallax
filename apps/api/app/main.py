@@ -45,9 +45,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             raise ValueError(f"Duplicate scenario ID {scenario.id!r} in {path}")
         scenarios[scenario.id] = scenario
 
-    if not scenarios:
-        raise RuntimeError(f"No scenario JSON files found in {SCENARIO_DIRECTORY}")
-
     app.state.scenarios = scenarios
     yield
 

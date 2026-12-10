@@ -1,6 +1,6 @@
 # Parallax
 
-사용자가 상상한 세계를 한 문장으로 시작하는 시뮬레이터입니다. 대체 역사나 창작 세계를 입력하면 LLM이 시작 시점, 초기 상태, 첫 사건과 선택지를 구성합니다. 1993년 CERN의 웹 공개를 바꿔 보는 예시도 플레이할 수 있습니다. [프로젝트 계획서](PARALLAX_PROJECT_PLAN.md) · [기술 스택](TECH_STACK.md)
+사용자가 상상한 세계를 한 문장으로 시작하는 시뮬레이터입니다. 대체 역사나 창작 세계를 입력하면 LLM이 시작 시점, 초기 상태, 첫 사건과 선택지를 구성합니다. [프로젝트 계획서](PARALLAX_PROJECT_PLAN.md) · [기술 스택](TECH_STACK.md)
 
 ## 웹에서 플레이하기
 
@@ -12,7 +12,7 @@ npm ci
 npm run dev -- --hostname 127.0.0.1
 ```
 
-[게임 화면](http://127.0.0.1:3000)에서 상상한 세계를 8~1,000자로 입력하고 **세계 만들기**를 누릅니다. 첫 사건을 읽고, 제안된 선택지를 고르거나 직접 개입을 입력해 다음 턴을 진행합니다. 시간만 흐르게 할 수도 있습니다. 같은 브라우저에서 새로고침하면 마지막 세계와 진행 기록을 다시 엽니다. CERN 예시에서는 실제 역사와 출처를 읽고 2010년까지 턴을 진행할 수 있습니다.
+[게임 화면](http://127.0.0.1:3000)에서 상상한 세계를 8~1,000자로 입력하고 **세계 만들기**를 누릅니다. 첫 사건을 읽고, 제안된 선택지를 고르거나 직접 개입을 입력해 다음 턴을 진행합니다. 시간만 흐르게 할 수도 있습니다. 같은 브라우저에서 새로고침하면 마지막 세계와 진행 기록을 다시 엽니다.
 
 웹 앱은 기본적으로 `http://127.0.0.1:8000`에 있는 API를 사용합니다. API를 다른 포트에서 실행했다면 `PARALLAX_API_URL=http://127.0.0.1:8001 npm run dev`처럼 지정하세요.
 
@@ -42,29 +42,10 @@ API에서는 `POST /api/v1/worlds/custom`에 `premise`와 `request_key`를 보�
 
 자유 세계에서 `POST /api/v1/worlds/{world_id}/turns`를 호출할 때 현재 `head_snapshot_id`를 `expected_head_snapshot_id`에 넣고, 새 턴에 사용할 `request_key`를 보냅니다. 제안된 선택지는 0부터 시작하는 `choice_index`로 고르고, 직접 개입하려면 `intervention`에 최대 500자의 문장을 넣습니다. 둘 다 생략하면 세계의 시간을 진행합니다. 같은 요청을 재시도할 때는 요청 키를 유지합니다.
 
-터미널에서 API 호출을 확인할 수 있습니다.
+터미널에서 API 상태를 확인할 수 있습니다.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/health
-curl -fsS http://127.0.0.1:8000/api/v1/scenarios
-curl -fsS http://127.0.0.1:8000/api/v1/scenarios/web-licensing-1993
 ```
 
-브라우저의 [Swagger UI](http://127.0.0.1:8000/docs)에서도 시나리오 목록과 상세 정보를 호출할 수 있습니다. 상세 응답에서 실제 역사 요약, 가상의 사용자 개입, 원문 출처를 확인할 수 있습니다.
-
-## CERN 예시 세계선 생성과 진행
-
-1. Swagger의 `POST /api/v1/worlds`에 아래 정보를 보내 세계선을 생성합니다.
-
-   ```json
-   {
-     "scenario_id": "web-licensing-1993",
-     "intervention": "CERN이 웹 소프트웨어에 유료 라이선스를 도입한다.",
-     "request_key": "create-world-001"
-   }
-   ```
-
-2. `POST /api/v1/worlds/{world_id}/turns`의 `world_id`에 생성 응답의 `world_id`를 넣습니다. 본문의 `expected_head_snapshot_id`에는 같은 응답의 `head_snapshot_id`를 넣고, `target_year`에는 `1998`, `request_key`에는 `turn-001`을 입력합니다.
-3. `GET /api/v1/worlds/{world_id}`와 `GET /api/v1/worlds/{world_id}/timeline`에서 현재 연도와 저장된 가상 사건을 확인합니다. API 서버를 재시작해도 같은 ID로 조회할 수 있습니다.
-
-CERN 예시의 턴은 검증용으로 정해 둔 가상 사건을 반환합니다. 한 번에 최대 5년씩 2010년까지 진행할 수 있습니다. 같은 요청을 재시도할 때는 `request_key`를 유지하고, 새 세계선이나 새 턴에는 새 키를 사용하세요.
+브라우저의 [Swagger UI](http://127.0.0.1:8000/docs)에서도 자유 세계 생성, 턴 진행, 저장된 상태와 타임라인 조회를 호출할 수 있습니다.

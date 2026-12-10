@@ -32,8 +32,8 @@ RequestKey = Annotated[RequiredText, StringConstraints(max_length=512)]
 
 
 class CreateWorldRequest(BaseModel):
-    scenario_id: RequiredText = Field(examples=["web-licensing-1993"])
-    intervention: RequiredText = Field(examples=["CERN이 웹 소프트웨어에 유료 라이선스를 도입한다."])
+    scenario_id: RequiredText
+    intervention: RequiredText
     request_key: RequestKey = Field(examples=["create-world-001"])
 
 
